@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>避難疏散模擬 Egress Simulator</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#2a3340;--txt:#e6edf3;--mut:#8b98a5;--acc:#f85149;--acc2:#58a6ff;--good:#3fb950}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;line-height:1.55}
+header{padding:20px 16px 4px;max-width:1080px;margin:auto}h1{margin:0;font-size:1.55rem}h1 .en{color:var(--acc);font-size:1rem;font-weight:600}
+.sub{color:var(--mut);margin:6px 0 0;font-size:.92rem}
+main{max-width:1080px;margin:auto;padding:14px 16px 24px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:1fr 330px}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;background:#0a0e14;border-radius:10px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{background:#21262d;color:var(--txt);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font-size:.9rem;cursor:pointer}
+button.on{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:700}
+label{display:block;font-size:.88rem;color:var(--mut);margin:12px 0 2px}
+label b{color:var(--txt);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.check{display:flex;gap:8px;align-items:center;color:var(--txt);font-size:.92rem;margin:10px 0}
+.check input{width:18px;height:18px;accent-color:var(--acc)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.stat{background:#0d1117;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.stat .k{font-size:.75rem;color:var(--mut)}.stat .v{font-size:1.12rem;font-weight:700;font-variant-numeric:tabular-nums}
+.note{font-size:.85rem;color:var(--mut)}code{color:var(--acc2)}
+footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:var(--mut);font-size:.8rem}
+</style>
+</head>
+<body>
+<header>
+<h1>避難疏散模擬 <span class="en">Egress Simulator</span></h1>
+<p class="sub">Helbing 社會力模型（social force model）：每位人員受「朝出口的驅動力＋人與人排斥＋牆體排斥」作用，門口自然形成瓶頸、拱形堵塞（arching）與間歇流。出口選擇依距離＋排隊人數即時改道，含障礙物繞行路徑點（waypoint）與 Helbing 隨機擾動項。</p>
+</header>
+<main>
+<section class="card">
+<canvas id="cv" width="760" height="470" aria-label="疏散模擬平面圖"></canvas>
+<div class="row">
+<button id="play" class="on">⏸ 暫停</button>
+<button id="reset">重新開始</button>
+<button id="blockA">封閉出口 A（火災情境）</button>
+</div>
+<p class="note">模型：<code>a = (v₀·e − v)/τ + Σ A·exp((rᵢⱼ−d)/B)·n + 接觸壓縮/摩擦 + 牆體排斥</code>（Helbing, Farkas &amp; Vicsek 2000 參數縮放版）。提高「期望速度」模擬恐慌：推擠加劇，門口流量反而可能下降——即 faster-is-slower 現象。圓點顏色 = 目前速度（紅慢、綠快）。</p>
+</section>
+<aside class="card">
+<label>人數<b id="v-n">120</b></label>
+<input type="range" id="n" min="10" max="300" step="10" value="120">
+<label>門寬（每出口，m）<b id="v-door">1.2</b></label>
+<input type="range" id="door" min="0.6" max="3" step="0.2" value="1.2">
+<label>期望速度 v₀（m/s，恐慌程度）<b id="v-v0">1.4</b></label>
+<input type="range" id="v0" min="0.8" max="3" step="0.1" value="1.4">
+<label>模擬速度倍率<b id="v-speed">2</b></label>
+<input type="range" id="speed" min="1" max="6" step="1" value="2">
+<label class="check"><input type="checkbox" id="exitA" checked> 出口 A 開放（上方）</label>
+<label class="check"><input type="checkbox" id="exitB" checked> 出口 B 開放（下方）</label>
+<label class="check"><input type="checkbox" id="reroute" checked> 即時改道（依排隊長度重選出口）</label>
+<label class="check"><input type="checkbox" id="obstacle" checked> 中央障礙物（櫃台）</label>
+<label class="check"><input type="checkbox" id="heat" checked> 密度熱力圖</label>
+<div class="stats">
+<div class="stat"><div class="k">已疏散</div><div class="v" id="s-out">0</div></div>
+<div class="stat"><div class="k">經過時間</div><div class="v" id="s-t">0.0 s</div></div>
+<div class="stat"><div class="k">門口流量（近 5 秒）</div><div class="v" id="s-flow">–</div></div>
+<div class="stat"><div class="k">最大密度</div><div class="v" id="s-dens">–</div></div>
+<div class="stat"><div class="k">平均速度</div><div class="v" id="s-v">–</div></div>
+<div class="stat"><div class="k">出口 A / B 人數</div><div class="v" id="s-ab">–</div></div>
+</div>
+<p class="note">試試：封閉一個出口看改道與瓶頸；把 v₀ 拉到 3.0 看推擠是否讓總疏散時間變長；加寬門寬看流量（人/秒）如何上升。</p>
+</aside>
+</main>
+<footer>免責聲明：本頁為教學示意模型，參數經縮放簡化，未含煙霧、能見度、行動不便者與法規檢討，不得作為避難設計或消防審查依據。Disclaimer: educational model only, not for egress design.</footer>
+<script>
+(function(){
+"use strict";
+var ROOM={W:22,H:13};            // metres
+var EXITS=[{id:"A",y:3.2},{id:"B",y:9.8}]; // on right wall x=W
+var OBSTACLE={x0:9.5,y0:5.2,x1:12.5,y1:7.8};
+function rng(seed){var s=seed>>>0||1;return function(){s=(s*1664525+1013904223)>>>0;return s/4294967296;};}
+function createSim(o){
+  o=o||{};
+  var n=o.n==null?120:o.n, rand=rng(o.seed==null?42:o.seed);
+  var sim={t:0,dt:o.dt||0.02,n:n,door:o.door||1.2,v0:o.v0||1.4,
+    open:{A:o.openA!==false,B:o.openB!==false},
+    reroute:o.reroute!==false,obstacle:o.obstacle!==false,
+    agents:[],evacuated:0,exitTimes:[],perExit:{A:0,B:0},maxDensity:0,finishedAt:null,
+    noise:rng((o.seed==null?42:o.seed)*7919+13),segs:null};
+  // spawn on jittered grid in left 2/3 of room, avoiding obstacle
+  var cols=Math.ceil(Math.sqrt(n*1.8)),placed=0,guard=0;
+  while(placed<n&&guard++<n*50){
+    var gx=placed%cols,gy=Math.floor(placed/cols);
+    var x=1.2+gx*0.62+(rand()-0.5)*0.2, y=1.0+gy*0.62+(rand()-0.5)*0.2;
+    if(x>ROOM.W-3){x=1.2+rand()*8;}
+    if(y>ROOM.H-0.7)y=0.8+rand()*(ROOM.H-1.6);
+    if(sim.obstacle&&x>OBSTACLE.x0-0.5&&x<OBSTACLE.x1+0.5&&y>OBSTACLE.y0-0.5&&y<OBSTACLE.y1+0.5)continue;
+    sim.agents.push({x:x,y:y,vx:0,vy:0,r:0.24+rand()*0.05,v0:sim.v0*(0.85+rand()*0.3),
+      exit:null,out:false,outAt:null,stuck:0});
+    placed++;
+  }
+  sim.agents.forEach(function(a){a.exit=chooseExit(sim,a);});
+  sim.segs=wallSegments(sim);
+  return sim;
+}
+function exitPoint(sim,id){var e=EXITS[id==="A"?0:1];return{x:ROOM.W+1.2,y:e.y};}
+function queueOf(sim,id){var c=0;sim.agents.forEach(function(a){if(!a.out&&a.exit===id)c++;});return c;}
+// Exit choice: travel distance + queue penalty (people per metre of door width).
+function chooseExit(sim,a){
+  var best=null,bestCost=Infinity;
+  ["A","B"].forEach(function(id){
+    if(!sim.open[id])return;
+    var p=exitPoint(sim,id);
+    var d=Math.hypot(p.x-a.x,p.y-a.y);
+    var cost=d+2.2*queueOf(sim,id)/Math.max(sim.door,0.3);
+    if(a.exit===id)cost-=1.5; // hysteresis: avoid flip-flopping
+    if(cost<bestCost){bestCost=cost;best=id;}
+  });
+  return best;
+}
+// distance from point to wall segments (room boundary with door gaps + obstacle)
+function wallSegments(sim){
+  var segs=[{x1:0,y1:0,x2:ROOM.W,y2:0},{x1:0,y1:ROOM.H,x2:ROOM.W,y2:ROOM.H},
+            {x1:0,y1:0,x2:0,y2:ROOM.H}];
+  // right wall with gaps at open exits
+  var cuts=[0];
+  EXITS.forEach(function(e){if(sim.open[e.id]){cuts.push(e.y-sim.door/2,e.y+sim.door/2);}});
+  cuts.push(ROOM.H);cuts.sort(function(a,b){return a-b;});
+  for(var i=0;i<cuts.length;i+=2)segs.push({x1:ROOM.W,y1:cuts[i],x2:ROOM.W,y2:cuts[i+1]});
+  if(sim.obstacle){
+    var o=OBSTACLE;
+    segs.push({x1:o.x0,y1:o.y0,x2:o.x1,y2:o.y0},{x1:o.x1,y1:o.y0,x2:o.x1,y2:o.y1},
+              {x1:o.x1,y1:o.y1,x2:o.x0,y2:o.y1},{x1:o.x0,y1:o.y1,x2:o.x0,y2:o.y0});
+  }
+  return segs;
+}
+function segDist(px,py,s){
+  var dx=s.x2-s.x1,dy=s.y2-s.y1,L2=dx*dx+dy*dy||1e-9;
+  var t=Math.max(0,Math.min(1,((px-s.x1)*dx+(py-s.y1)*dy)/L2));
+  var cx=s.x1+t*dx,cy=s.y1+t*dy;
+  return{d:Math.hypot(px-cx,py-cy),cx:cx,cy:cy};
+}
+function segHitsRect(x1,y1,x2,y2,r,pad){
+  var steps=24;
+  for(var i=1;i<steps;i++){var t=i/steps,x=x1+(x2-x1)*t,y=y1+(y2-y1)*t;
+    if(x>r.x0-pad&&x<r.x1+pad&&y>r.y0-pad&&y<r.y1+pad)return true;}
+  return false;
+}
+var A_REP=14,B_REP=0.09,K_BODY=200,K_FRIC=60,TAU=0.5;
+function stepSim(sim){
+  var dt=sim.dt,agents=sim.agents,segs=sim.segs||wallSegments(sim);
+  // periodic rerouting
+  if(sim.reroute&&Math.round(sim.t/dt)%50===0){
+    agents.forEach(function(a){if(!a.out){var e=chooseExit(sim,a);if(e)a.exit=e;}});
+  }
+  var acc=agents.map(function(){return[0,0];});
+  agents.forEach(function(a,i){
+    if(a.out)return;
+    var tx,ty;
+    if(a.exit){var p=exitPoint(sim,a.exit);tx=p.x;ty=p.y;
+      // funnel: near the exit wall, aim at the door centre itself
+      if(a.x>ROOM.W-3){tx=ROOM.W+1.5;ty=EXITS[a.exit==="A"?0:1].y;}
+      // waypoint around the central obstacle if it blocks the straight line
+      if(sim.obstacle&&segHitsRect(a.x,a.y,tx,ty,OBSTACLE,0.55)){
+        var o=OBSTACLE,corners=[[o.x0-0.7,o.y0-0.7],[o.x0-0.7,o.y1+0.7],[o.x1+0.7,o.y0-0.7],[o.x1+0.7,o.y1+0.7]];
+        var bc=null,bd=Infinity;
+        corners.forEach(function(c){var dd=Math.hypot(c[0]-a.x,c[1]-a.y)+Math.hypot(tx-c[0],ty-c[1]);
+          if(dd<bd){bd=dd;bc=c;}});
+        if(bc&&Math.hypot(bc[0]-a.x,bc[1]-a.y)>0.35){tx=bc[0];ty=bc[1];}
+      }
+    }
+    else{tx=ROOM.W/2;ty=ROOM.H/2;}
+    var dx=tx-a.x,dy=ty-a.y,d=Math.hypot(dx,dy)||1e-6;
+    acc[i][0]+=(a.v0*dx/d-a.vx)/TAU+(sim.noise()-0.5)*5;
+    acc[i][1]+=(a.v0*dy/d-a.vy)/TAU+(sim.noise()-0.5)*5;
+    if(Math.hypot(a.vx,a.vy)<0.12&&sim.t>2){a.stuck+=dt;}else a.stuck=0;
+    if(a.stuck>1.5){var sgn=sim.noise()<0.5?-1:1;
+      acc[i][0]+=sgn*7*(-dy/d);acc[i][1]+=sgn*7*(dx/d);a.stuck=0;}
+    segs.forEach(function(s){
+      if(a.x<Math.min(s.x1,s.x2)-1.1||a.x>Math.max(s.x1,s.x2)+1.1||
+         a.y<Math.min(s.y1,s.y2)-1.1||a.y>Math.max(s.y1,s.y2)+1.1)return;
+      var sd=segDist(a.x,a.y,s),gap=a.r-sd.d;
+      var f=10*Math.exp(gap/0.05); // wall repulsion: shorter range than agent-agent
+      if(gap>0)f+=K_BODY*gap;
+      if(sd.d>1e-6){acc[i][0]+=f*(a.x-sd.cx)/sd.d;acc[i][1]+=f*(a.y-sd.cy)/sd.d;}
+    });
+  });
+  for(var i=0;i<agents.length;i++){var a=agents[i];if(a.out)continue;
+    for(var j=i+1;j<agents.length;j++){var b=agents[j];if(b.out)continue;
+      var dx=a.x-b.x,dy=a.y-b.y;
+      if(dx>1.2||dx<-1.2||dy>1.2||dy<-1.2)continue;
+      var d=Math.hypot(dx,dy);
+      if(d>1.2||d<1e-6)continue;
+      var rij=a.r+b.r,gap=rij-d,nx=dx/d,ny=dy/d;
+      var f=A_REP*Math.exp(gap/B_REP);
+      if(gap>0){
+        f+=K_BODY*gap;
+        var dvx=b.vx-a.vx,dvy=b.vy-a.vy;         // tangential friction
+        var vt=dvx*(-ny)+dvy*(nx);
+        var fr=K_FRIC*gap*vt;
+        acc[i][0]+=fr*(-ny);acc[i][1]+=fr*(nx);
+        acc[j][0]-=fr*(-ny);acc[j][1]-=fr*(nx);
+      }
+      acc[i][0]+=f*nx;acc[i][1]+=f*ny;
+      acc[j][0]-=f*nx;acc[j][1]-=f*ny;
+    }
+  }
+  agents.forEach(function(a,i){
+    if(a.out)return;
+    var ax=acc[i][0],ay=acc[i][1],am=Math.hypot(ax,ay);
+    if(am>28){ax*=28/am;ay*=28/am;}
+    a.vx+=ax*dt;a.vy+=ay*dt;
+    var sp=Math.hypot(a.vx,a.vy),cap=Math.max(2.2,a.v0*1.6);
+    if(sp>cap){a.vx*=cap/sp;a.vy*=cap/sp;}
+    a.x+=a.vx*dt;a.y+=a.vy*dt;
+    // hard wall clamp (except through an open door gap)
+    if(a.x< a.r)a.x=a.r; if(a.y<a.r)a.y=a.r; if(a.y>ROOM.H-a.r)a.y=ROOM.H-a.r;
+    var inGap=EXITS.some(function(e){return sim.open[e.id]&&Math.abs(a.y-e.y)<sim.door/2;});
+    if(a.x>ROOM.W-a.r&&!inGap)a.x=ROOM.W-a.r;
+    if(sim.obstacle&&a.x>OBSTACLE.x0-a.r&&a.x<OBSTACLE.x1+a.r&&a.y>OBSTACLE.y0-a.r&&a.y<OBSTACLE.y1+a.r){
+      var dl=a.x-(OBSTACLE.x0-a.r),dr=(OBSTACLE.x1+a.r)-a.x,db=a.y-(OBSTACLE.y0-a.r),dtop=(OBSTACLE.y1+a.r)-a.y;
+      var m=Math.min(dl,dr,db,dtop);
+      if(m===dl)a.x=OBSTACLE.x0-a.r;else if(m===dr)a.x=OBSTACLE.x1+a.r;
+      else if(m===db)a.y=OBSTACLE.y0-a.r;else a.y=OBSTACLE.y1+a.r;
+    }
+    if(a.x>ROOM.W+0.4){a.out=true;a.outAt=sim.t;sim.evacuated++;sim.exitTimes.push(sim.t);
+      if(a.exit)sim.perExit[a.exit]++;}
+  });
+  sim.t+=dt;
+  if(sim.evacuated>=sim.n&&sim.finishedAt===null)sim.finishedAt=sim.t;
+  return sim;
+}
+// density on a 1 m grid (people/m^2), instantaneous
+function densityGrid(sim){
+  var cols=Math.ceil(ROOM.W),rows=Math.ceil(ROOM.H),g=new Array(cols*rows).fill(0);
+  sim.agents.forEach(function(a){if(a.out)return;
+    var cx=Math.min(cols-1,Math.max(0,Math.floor(a.x))),cy=Math.min(rows-1,Math.max(0,Math.floor(a.y)));
+    g[cy*cols+cx]++;});
+  return{cols:cols,rows:rows,cells:g,max:Math.max.apply(null,g.concat([0]))};
+}
+function simulate(o,maxT){
+  var sim=createSim(o);maxT=maxT||180;
+  while(sim.t<maxT&&sim.evacuated<sim.n){
+    stepSim(sim);
+    if(Math.round(sim.t/sim.dt)%25===0)sim.maxDensity=Math.max(sim.maxDensity,densityGrid(sim).max);
+  }
+  var times=sim.exitTimes;
+  return{sim:sim,evacuated:sim.evacuated,n:sim.n,time:sim.t,finishedAt:sim.finishedAt,
+    perExit:sim.perExit,maxDensity:sim.maxDensity,
+    meanExitTime:times.length?times.reduce(function(a,b){return a+b;},0)/times.length:null,
+    flow:sim.finishedAt?sim.n/sim.finishedAt:null};
+}
+// ---- UI ----
+var sim=null,playing=true;
+function optsFromUI(){
+  function v(id,d){var e=document.getElementById(id);return e?parseFloat(e.value):d;}
+  function c(id){var e=document.getElementById(id);return e?e.checked:true;}
+  return{n:Math.round(v("n",120)),door:v("door",1.2),v0:v("v0",1.4),
+    openA:c("exitA"),openB:c("exitB"),reroute:c("reroute"),obstacle:c("obstacle"),seed:42};
+}
+function reset(){sim=createSim(optsFromUI());draw();stats();}
+function stats(){
+  if(!sim)return;
+  function set(id,t){var e=document.getElementById(id);if(e)e.textContent=t;}
+  set("s-out",sim.evacuated+" / "+sim.n);
+  set("s-t",sim.t.toFixed(1)+" s");
+  var recent=sim.exitTimes.filter(function(t){return t>sim.t-5;}).length;
+  set("s-flow",(recent/5).toFixed(2)+" 人/s");
+  set("s-dens",densityGrid(sim).max+" 人/m²");
+  var inside=sim.agents.filter(function(a){return!a.out;});
+  var mv=inside.length?inside.reduce(function(s,a){return s+Math.hypot(a.vx,a.vy);},0)/inside.length:0;
+  set("s-v",mv.toFixed(2)+" m/s");
+  set("s-ab",sim.perExit.A+" / "+sim.perExit.B);
+}
+function draw(){
+  var cv=document.getElementById("cv");if(!cv||!cv.getContext)return;
+  var ctx;try{ctx=cv.getContext("2d");}catch(e){return;}if(!ctx||!sim)return;
+  var W=cv.width,H=cv.height,pad=26;
+  var sc=Math.min((W-pad*2)/(ROOM.W+2),(H-pad*2)/ROOM.H);
+  function X(x){return pad+x*sc;}function Y(y){return H-pad-y*sc;}
+  ctx.clearRect(0,0,W,H);
+  var heatEl=document.getElementById("heat");
+  if(heatEl&&heatEl.checked){
+    var g=densityGrid(sim);
+    for(var cy=0;cy<g.rows;cy++)for(var cx=0;cx<g.cols;cx++){
+      var d=g.cells[cy*g.cols+cx];if(!d)continue;
+      ctx.fillStyle="rgba(248,81,73,"+Math.min(0.65,d*0.14)+")";
+      ctx.fillRect(X(cx),Y(cy+1),sc,sc);
+    }
+  }
+  ctx.strokeStyle="#8b98a5";ctx.lineWidth=3;
+  wallSegments(sim).forEach(function(s){ctx.beginPath();ctx.moveTo(X(s.x1),Y(s.y1));ctx.lineTo(X(s.x2),Y(s.y2));ctx.stroke();});
+  if(sim.obstacle){ctx.fillStyle="#2a3340";
+    ctx.fillRect(X(OBSTACLE.x0),Y(OBSTACLE.y1),(OBSTACLE.x1-OBSTACLE.x0)*sc,(OBSTACLE.y1-OBSTACLE.y0)*sc);}
+  EXITS.forEach(function(e){
+    ctx.fillStyle=sim.open[e.id]?"#3fb950":"#f85149";ctx.font="bold 14px system-ui";
+    ctx.fillText("出口 "+e.id+(sim.open[e.id]?"":"（封閉）"),X(ROOM.W)+6,Y(e.y)+5);
+  });
+  sim.agents.forEach(function(a){if(a.out)return;
+    var sp=Math.hypot(a.vx,a.vy),t=Math.min(1,sp/1.6);
+    ctx.fillStyle="hsl("+Math.round(t*130)+",80%,55%)";
+    ctx.beginPath();ctx.arc(X(a.x),Y(a.y),Math.max(2.5,a.r*sc),0,7);ctx.fill();});
+  ctx.fillStyle="#e6edf3";ctx.font="14px system-ui";
+  ctx.fillText("t = "+sim.t.toFixed(1)+" s · 已疏散 "+sim.evacuated+"/"+sim.n,12,20);
+  if(sim.finishedAt!==null)ctx.fillText("✓ 全員疏散完成，用時 "+sim.finishedAt.toFixed(1)+" s",12,40);
+}
+function tick(){
+  if(!playing||!sim)return;
+  var spEl=document.getElementById("speed"),mult=spEl?parseInt(spEl.value,10)||2:2;
+  for(var s=0;s<mult*2;s++)stepSim(sim);
+  draw();stats();
+  if(sim.finishedAt!==null){playing=false;var b=document.getElementById("play");if(b)b.textContent="▶ 播放";return;}
+  if(typeof requestAnimationFrame==="function")requestAnimationFrame(tick);
+}
+function bind(){
+  ["n","door","v0","speed"].forEach(function(id){var e=document.getElementById(id);if(!e)return;
+    e.addEventListener("input",function(){var l=document.getElementById("v-"+id);if(l)l.textContent=e.value;
+      if(id!=="speed")reset();});});
+  ["exitA","exitB","reroute","obstacle"].forEach(function(id){var e=document.getElementById(id);
+    if(e)e.addEventListener("change",reset);});
+  var heat=document.getElementById("heat");if(heat)heat.addEventListener("change",draw);
+  var play=document.getElementById("play");
+  if(play)play.addEventListener("click",function(){playing=!playing;
+    play.textContent=playing?"⏸ 暫停":"▶ 播放";play.classList.toggle("on",playing);if(playing)tick();});
+  var rs=document.getElementById("reset");if(rs)rs.addEventListener("click",function(){reset();
+    if(!playing){playing=true;if(play)play.textContent="⏸ 暫停";tick();}});
+  var ba=document.getElementById("blockA");
+  if(ba)ba.addEventListener("click",function(){var e=document.getElementById("exitA");
+    if(e){e.checked=false;reset();}});
+}
+bind();reset();
+if(typeof requestAnimationFrame==="function")requestAnimationFrame(tick);
+window.__app={createSim:createSim,stepSim:stepSim,simulate:simulate,chooseExit:chooseExit,
+  densityGrid:densityGrid,wallSegments:wallSegments,ROOM:ROOM,EXITS:EXITS,OBSTACLE:OBSTACLE,
+  state:function(){return sim;},reset:reset};
+})();
+</script>
+</body>
+</html>
